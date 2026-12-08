@@ -10,7 +10,9 @@ import android.graphics.Color
 import android.widget.RemoteViews
 import com.example.appfoco.R
 import com.example.appfoco.data.AppDatabase
+import com.example.appfoco.data.entity.DailyOfensivaLogEntity
 import com.example.appfoco.data.formatToBrazilianDate
+import com.example.appfoco.data.getDaysDifference
 import com.example.appfoco.ui.WidgetSplashActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,14 +45,111 @@ class FocoAppWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == ACTION_UPDATE_WIDGET || intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE) {
-            val appWidgetManager = AppWidgetManager.getInstance(context)
-            val appWidgetIds = appWidgetManager.getAppWidgetIds(
-                ComponentName(context, FocoAppWidgetProvider::class.java)
-            )
+        val action = intent.action
+        if (action == ACTION_UPDATE_WIDGET ||
+            action == AppWidgetManager.ACTION_APPWIDGET_UPDATE ||
+            action == Intent.ACTION_DATE_CHANGED ||
+            action == Intent.ACTION_TIME_CHANGED ||
+            action == Intent.ACTION_TIMEZONE_CHANGED
+        ) {
+            val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
-                for (appWidgetId in appWidgetIds) {
-                    updateWidgetForId(context, appWidgetManager, appWidgetId)
+                try {
+                    val dao = AppDatabase.getDatabase(context).appDao()
+                    val realToday = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
+
+                    val allOfensivas = dao.getAllOfensivas()
+                    for (of in allOfensivas) {
+                        val habits = dao.getHabitsForOfensiva(of.id)
+                        val tasks = dao.getTasksForOfensivaAndDate(of.id, realToday)
+                        val rules = dao.getRulesForOfensiva(of.id)
+
+                        val isProhibitedOnly = habits.isEmpty() && tasks.isEmpty() && rules.isNotEmpty()
+                        val lastActive = formatToBrazilianDate(of.lastActiveDate)
+                        val diffDays = getDaysDifference(lastActive, realToday)
+                        val daysFromCreation = if (of.createdDate.isNotBlank()) getDaysDifference(of.createdDate, realToday) else 0
+
+                        if (daysFromCreation < 0) {
+                            val uncreated = of.copy(
+                                streakCount = 0,
+                                isAlive = false,
+                                lastProgressDate = null,
+                                lastActiveDate = realToday
+                            )
+                            dao.insertOrUpdateOfensiva(uncreated)
+                            dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, realToday, 0, false))
+                        } else {
+                            val existingLog = dao.getOfensivaLogForDate(of.id, realToday)
+                            if (existingLog != null) {
+                                val targetProgress = if (existingLog.isAlive) realToday else null
+                                val restored = of.copy(
+                                    streakCount = existingLog.streakCount,
+                                    isAlive = existingLog.isAlive,
+                                    lastProgressDate = targetProgress,
+                                    lastActiveDate = realToday
+                                )
+                                dao.insertOrUpdateOfensiva(restored)
+                            } else if (diffDays < 0) {
+                                val targetStreak = maxOf(0, of.streakCount + diffDays)
+                                val targetAlive = targetStreak > 0
+                                val targetProgress = if (targetAlive) realToday else null
+                                val rolledBack = of.copy(
+                                    streakCount = targetStreak,
+                                    isAlive = targetAlive,
+                                    lastProgressDate = targetProgress,
+                                    lastActiveDate = realToday
+                                )
+                                dao.insertOrUpdateOfensiva(rolledBack)
+                                dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, realToday, targetStreak, targetAlive))
+                            } else if (diffDays > 0) {
+                                if (isProhibitedOnly) {
+                                    val ruleLogsYesterday = dao.getRuleLogsForDate(lastActive)
+                                    val ruleBrokenYesterday = rules.any { r -> ruleLogsYesterday.any { it.ruleId == r.id && it.isBroken } }
+
+                                    val nextStreak = if (ruleBrokenYesterday) 1 else maxOf(1, of.streakCount + diffDays)
+                                    val updated = of.copy(
+                                        streakCount = nextStreak,
+                                        highestStreak = maxOf(of.highestStreak, nextStreak),
+                                        isAlive = true,
+                                        lastProgressDate = realToday,
+                                        lastActiveDate = realToday
+                                    )
+                                    dao.insertOrUpdateOfensiva(updated)
+                                    dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, realToday, nextStreak, true))
+                                } else {
+                                    val completedYesterday = (diffDays == 1) && (of.lastProgressDate == lastActive)
+                                    if (!completedYesterday) {
+                                        val zeroed = of.copy(
+                                            streakCount = 0,
+                                            isAlive = false,
+                                            lastProgressDate = null,
+                                            lastActiveDate = realToday
+                                        )
+                                        dao.insertOrUpdateOfensiva(zeroed)
+                                        dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, realToday, 0, false))
+                                    } else {
+                                        val startUnlit = of.copy(
+                                            isAlive = false,
+                                            lastActiveDate = realToday
+                                        )
+                                        dao.insertOrUpdateOfensiva(startUnlit)
+                                        dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, realToday, startUnlit.streakCount, false))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val appWidgetManager = AppWidgetManager.getInstance(context)
+                    val appWidgetIds = appWidgetManager.getAppWidgetIds(
+                        ComponentName(context, FocoAppWidgetProvider::class.java)
+                    )
+                    for (appWidgetId in appWidgetIds) {
+                        updateWidgetForId(context, appWidgetManager, appWidgetId)
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    pendingResult.finish()
                 }
             }
         }

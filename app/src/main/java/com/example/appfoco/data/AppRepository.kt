@@ -3,6 +3,7 @@ package com.example.appfoco.data
 import android.content.Context
 import com.example.appfoco.data.dao.AppDao
 import com.example.appfoco.data.entity.AppSettingsEntity
+import com.example.appfoco.data.entity.DailyOfensivaLogEntity
 import com.example.appfoco.data.entity.DeathRecordEntity
 import com.example.appfoco.data.entity.ForbiddenRuleEntity
 import com.example.appfoco.data.entity.HabitEntity
@@ -13,6 +14,7 @@ import com.example.appfoco.data.entity.TaskEntity
 import com.example.appfoco.widget.FocoAppWidgetProvider
 import kotlinx.coroutines.flow.Flow
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -31,6 +33,18 @@ fun formatToBrazilianDate(dateStr: String?): String {
         }
     } catch (_: Exception) {
         dateStr
+    }
+}
+
+fun getDaysDifference(fromDateStr: String, toDateStr: String): Int {
+    return try {
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+        val fromDate = sdf.parse(formatToBrazilianDate(fromDateStr)) ?: return 0
+        val toDate = sdf.parse(formatToBrazilianDate(toDateStr)) ?: return 0
+        val diffMs = toDate.time - fromDate.time
+        (diffMs / (1000 * 60 * 60 * 24)).toInt()
+    } catch (_: Exception) {
+        0
     }
 }
 
@@ -71,6 +85,124 @@ class AppRepository(private val dao: AppDao, private val context: Context? = nul
             notifyWidgetUpdate()
         }
         return dao.getPet() ?: pet
+    }
+
+    suspend fun devAdvanceDays(days: Int) {
+        try {
+            val rawCurrentDate = getCurrentDate()
+            val currentDate = formatToBrazilianDate(rawCurrentDate)
+
+            val date = try {
+                SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).parse(currentDate)
+            } catch (_: Exception) {
+                try {
+                    SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).parse(currentDate)
+                } catch (_: Exception) {
+                    Date()
+                }
+            } ?: Date()
+
+            val cal = Calendar.getInstance()
+            cal.time = date
+            cal.add(Calendar.DAY_OF_MONTH, days)
+            val newDate = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(cal.time)
+
+            val allOfensivas = dao.getAllOfensivas()
+            var lostCountIncrement = 0
+
+            for (of in allOfensivas) {
+                val habits = dao.getHabitsForOfensiva(of.id)
+                val tasks = dao.getTasksForOfensivaAndDate(of.id, currentDate)
+                val rules = dao.getRulesForOfensiva(of.id)
+
+                val isProhibitedOnly = habits.isEmpty() && tasks.isEmpty() && rules.isNotEmpty()
+
+                if (isProhibitedOnly) {
+                    val ruleLogs = dao.getRuleLogsForDate(currentDate)
+                    val ruleBrokenOnYesterday = rules.any { r -> ruleLogs.any { it.ruleId == r.id && it.isBroken } }
+                    if (ruleBrokenOnYesterday) {
+                        if (of.streakCount > 0) {
+                            lostCountIncrement++
+                        }
+                        val newStreak = maxOf(1, days)
+                        dao.insertOrUpdateOfensiva(
+                            of.copy(
+                                streakCount = newStreak,
+                                highestStreak = maxOf(of.highestStreak, newStreak),
+                                isAlive = true,
+                                lastProgressDate = newDate,
+                                lastActiveDate = newDate
+                            )
+                        )
+                        dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, newDate, newStreak, true))
+                    } else {
+                        val newStreak = of.streakCount + days
+                        dao.insertOrUpdateOfensiva(
+                            of.copy(
+                                streakCount = newStreak,
+                                highestStreak = maxOf(of.highestStreak, newStreak),
+                                isAlive = true,
+                                lastProgressDate = newDate,
+                                lastActiveDate = newDate
+                            )
+                        )
+                        dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, newDate, newStreak, true))
+                    }
+                } else {
+                    if (days > 1) {
+                        if (of.streakCount > 0) {
+                            lostCountIncrement++
+                        }
+                        dao.insertOrUpdateOfensiva(
+                            of.copy(
+                                streakCount = 0,
+                                isAlive = false,
+                                lastProgressDate = null,
+                                lastActiveDate = newDate
+                            )
+                        )
+                        dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, newDate, 0, false))
+                    } else {
+                        val completedYesterday = of.lastProgressDate == currentDate
+                        if (!completedYesterday) {
+                            if (of.streakCount > 0) {
+                                lostCountIncrement++
+                            }
+                            dao.insertOrUpdateOfensiva(
+                                of.copy(
+                                    streakCount = 0,
+                                    isAlive = false,
+                                    lastProgressDate = null,
+                                    lastActiveDate = newDate
+                                )
+                            )
+                            dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, newDate, 0, false))
+                        } else {
+                            dao.insertOrUpdateOfensiva(
+                                of.copy(
+                                    isAlive = false,
+                                    lastActiveDate = newDate
+                                )
+                            )
+                            dao.insertOrUpdateOfensivaLog(DailyOfensivaLogEntity(of.id, newDate, of.streakCount, false))
+                        }
+                    }
+                }
+            }
+
+            if (lostCountIncrement > 0) {
+                val settings = dao.getSettings() ?: AppSettingsEntity()
+                val newLostCount = settings.totalLostOfensivasCount + lostCountIncrement
+                dao.insertOrUpdateSettings(
+                    settings.copy(
+                        totalLostOfensivasCount = newLostCount
+                    )
+                )
+            }
+
+            notifyWidgetUpdate()
+        } catch (_: Exception) {
+        }
     }
 
     fun getHabitLogsForDateFlow(date: String): Flow<List<HabitLogEntity>> = dao.getHabitLogsForDateFlow(date)

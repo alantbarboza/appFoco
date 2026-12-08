@@ -9,8 +9,9 @@ data class OfensivaEntity(
     val id: Long = 0L,
     val name: String,
     val streakCount: Int = 0,
+    val highestStreak: Int = 0,
     val lastProgressDate: String? = null,
     val lastActiveDate: String? = null,
     val isAlive: Boolean = true,
-    val highestStreak: Int = 0
+    val createdDate: String = ""
 )

@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.example.appfoco.data.entity.AppSettingsEntity
+import com.example.appfoco.data.entity.DailyOfensivaLogEntity
 import com.example.appfoco.data.entity.DeathRecordEntity
 import com.example.appfoco.data.entity.ForbiddenRuleEntity
 import com.example.appfoco.data.entity.HabitEntity
@@ -131,6 +132,18 @@ interface AppDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateRuleLog(log: RuleLogEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateOfensivaLog(log: DailyOfensivaLogEntity)
+
+    @Query("SELECT * FROM daily_ofensiva_logs WHERE ofensivaId = :ofensivaId AND date = :date")
+    suspend fun getOfensivaLogForDate(ofensivaId: Long, date: String): DailyOfensivaLogEntity?
+
+    @Query("SELECT * FROM daily_ofensiva_logs WHERE ofensivaId = :ofensivaId ORDER BY date DESC LIMIT 1")
+    suspend fun getLatestOfensivaLog(ofensivaId: Long): DailyOfensivaLogEntity?
+
+    @Query("DELETE FROM daily_ofensiva_logs")
+    suspend fun clearOfensivaLogs()
 
     @Query("SELECT * FROM death_records ORDER BY timestamp DESC")
     fun getAllDeathRecordsFlow(): Flow<List<DeathRecordEntity>>

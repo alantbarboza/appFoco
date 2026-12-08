@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.appfoco.data.dao.AppDao
 import com.example.appfoco.data.entity.AppSettingsEntity
+import com.example.appfoco.data.entity.DailyOfensivaLogEntity
 import com.example.appfoco.data.entity.DeathRecordEntity
 import com.example.appfoco.data.entity.ForbiddenRuleEntity
 import com.example.appfoco.data.entity.HabitEntity
@@ -28,9 +29,10 @@ import com.example.appfoco.data.entity.TaskEntity
         RuleLogEntity::class,
         DeathRecordEntity::class,
         MilestoneEntity::class,
-        AppSettingsEntity::class
+        AppSettingsEntity::class,
+        DailyOfensivaLogEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
